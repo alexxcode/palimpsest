@@ -3,13 +3,14 @@
 credentials/
 *.json
 !infra/bq_schema.json
+!infra/bq_assets_schema.json
 !infra/gcs_lifecycle.json
 model/checkpoints/
 checkpoints/
 *.pth
 data/datasets/
 eval/results/
-imagenes/*.zip
+assets/*.zip
 __pycache__/
 *.pyc
 *.pyo

@@ -195,6 +195,9 @@ def _lookup_location(lat: float, lon: float) -> str:
 
 def _search_context(query: str) -> str:
     """Wikipedia search — returns a 6-sentence intro extract for the top result."""
+    wiki_headers = {
+        "User-Agent": "PalimpsestBot/1.0 (https://github.com/alexxcode/palimpsest)"
+    }
     try:
         search_r = httpx.get(
             "https://en.wikipedia.org/w/api.php",
@@ -202,6 +205,7 @@ def _search_context(query: str) -> str:
                 "action": "query", "list": "search",
                 "srsearch": query, "srlimit": 3, "format": "json",
             },
+            headers=wiki_headers,
             timeout=8.0,
         )
         search_r.raise_for_status()
@@ -219,6 +223,7 @@ def _search_context(query: str) -> str:
                 "explaintext": True, "exsentences": 6,
                 "format": "json",
             },
+            headers=wiki_headers,
             timeout=8.0,
         )
         ext_r.raise_for_status()

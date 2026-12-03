@@ -36,13 +36,6 @@ const DEMOS = [
     zoom: [24.90, 46.725, 13],
   },
   {
-    label: "🇨🇳 Shenzhen — Qianhai Bay reclamation",
-    bbox:   [113.88, 22.50, 113.97, 22.57],     // 8.7 × 7.8 km ✓
-    before: "2016-01-01", after: "2022-01-01",
-    name: "Shenzhen Qianhai", cloud: 20,
-    zoom: [22.535, 113.925, 14],
-  },
-  {
     label: "🇺🇸 Las Vegas — Henderson development",
     bbox:   [-115.07, 36.00, -114.98, 36.07],   // 8.4 × 7.8 km ✓
     before: "2016-01-01", after: "2023-01-01",

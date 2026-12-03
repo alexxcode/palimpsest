@@ -1,0 +1,8 @@
+[
+  {"name": "asset_id",          "type": "STRING",    "mode": "REQUIRED"},
+  {"name": "client_name",       "type": "STRING",    "mode": "REQUIRED"},
+  {"name": "asset_type",        "type": "STRING",    "mode": "NULLABLE"},
+  {"name": "policy_number",     "type": "STRING",    "mode": "NULLABLE"},
+  {"name": "insured_value_usd", "type": "FLOAT64",   "mode": "REQUIRED"},
+  {"name": "geometry",          "type": "GEOGRAPHY", "mode": "REQUIRED"}
+]

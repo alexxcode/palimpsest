@@ -165,3 +165,126 @@ def get_detection_by_id(detection_id: str) -> dict | None:
     )
     rows = list(client.query(query, job_config=job_config).result())
     return dict(rows[0]) if rows else None
+
+
+def evaluate_asset_impact(detection_id: str) -> list[dict]:
+    """
+    Spatially intersect a stored detection in BigQuery against the
+    monitored_assets portfolio table using native GEOGRAPHY functions.
+    """
+    client = bigquery.Client(project=settings.gcp_project_id)
+    detections_tbl = f"`{settings.gcp_project_id}.{settings.bq_dataset}.{settings.bq_table}`"
+    assets_tbl = f"`{settings.gcp_project_id}.{settings.bq_dataset}.{settings.bq_assets_table}`"
+
+    query = f"""
+    WITH detection AS (
+      SELECT detection_id, geometry
+      FROM {detections_tbl}
+      WHERE detection_id = @detection_id
+        AND geometry IS NOT NULL
+      LIMIT 1
+    )
+    SELECT
+      a.asset_id,
+      a.client_name,
+      a.asset_type,
+      a.policy_number,
+      a.insured_value_usd,
+      ROUND(ST_AREA(a.geometry), 2) AS asset_area_m2,
+      ROUND(ST_AREA(ST_INTERSECTION(a.geometry, d.geometry)), 2) AS impacted_area_m2,
+      ROUND(
+        SAFE_DIVIDE(
+          ST_AREA(ST_INTERSECTION(a.geometry, d.geometry)),
+          ST_AREA(a.geometry)
+        ) * 100,
+        2
+      ) AS impact_pct
+    FROM {assets_tbl} a
+    JOIN detection d
+      ON ST_INTERSECTS(a.geometry, d.geometry)
+    ORDER BY impact_pct DESC, a.insured_value_usd DESC
+    """
+
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[
+            bigquery.ScalarQueryParameter("detection_id", "STRING", detection_id),
+        ]
+    )
+    rows = client.query(query, job_config=job_config).result()
+
+    results: list[dict] = []
+    for row in rows:
+        impact_pct = float(row.impact_pct or 0.0)
+        insured_val = float(row.insured_value_usd)
+        if impact_pct >= 25.0:
+            severity = "CRITICAL"
+        elif impact_pct >= 10.0:
+            severity = "HIGH"
+        else:
+            severity = "MODERATE"
+
+        results.append({
+            "asset_id": row.asset_id,
+            "client_name": row.client_name,
+            "asset_type": row.asset_type,
+            "policy_number": row.policy_number,
+            "insured_value_usd": insured_val,
+            "asset_area_m2": float(row.asset_area_m2 or 0.0),
+            "impacted_area_m2": float(row.impacted_area_m2 or 0.0),
+            "impact_pct": impact_pct,
+            "estimated_exposure_usd": round(insured_val * (impact_pct / 100.0), 2),
+            "severity": severity,
+        })
+    return results
+
+
+# ---------------------------------------------------------------------------
+# GCS — Demo Results Cache
+# ---------------------------------------------------------------------------
+
+def slugify_area_name(name: str) -> str:
+    """Normalize an area name into a clean alphanumeric slug (e.g. 'Dubai Creek Harbour' -> 'dubai-creek-harbour')."""
+    import re
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", name.strip().lower())
+    return cleaned.strip("-")
+
+
+def get_cached_demo(slug: str) -> dict | None:
+    """
+    Fetch a pre-computed demo result from gs://{bucket}/demo_cache/{slug}.json.
+    Returns the parsed dict if found, or None if no cache exists.
+    """
+    import json
+    blob_name = f"demo_cache/{slug}.json"
+    try:
+        client = storage.Client(project=settings.gcp_project_id)
+        bucket = client.bucket(settings.gcs_bucket_name)
+        blob   = bucket.blob(blob_name)
+        if not blob.exists():
+            return None
+
+        content = blob.download_as_text()
+        return json.loads(content)
+    except Exception as exc:
+        logger.warning("Failed to fetch demo cache for '%s': %s", slug, exc)
+        return None
+
+
+def save_cached_demo(slug: str, data: dict) -> None:
+    """
+    Save a demo result dict as JSON into gs://{bucket}/demo_cache/{slug}.json.
+    """
+    import json
+    blob_name = f"demo_cache/{slug}.json"
+    try:
+        client = storage.Client(project=settings.gcp_project_id)
+        bucket = client.bucket(settings.gcs_bucket_name)
+        blob   = bucket.blob(blob_name)
+        blob.upload_from_string(
+            json.dumps(data, default=str),
+            content_type="application/json",
+        )
+        logger.info("Demo cache saved: gs://%s/%s", settings.gcs_bucket_name, blob_name)
+    except Exception as exc:
+        logger.warning("Failed to save demo cache for '%s': %s", slug, exc)
+

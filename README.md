@@ -96,11 +96,11 @@ The end-to-end flow, from drawing an area of interest to an AI-generated interpr
 
 | | |
 |:---:|:---:|
-| ![Initial interface — world view](imagenes/Screenshot%202026-06-02%20221047.png) | ![Area of interest over Beirut port](imagenes/Screenshot%202026-06-02%20221101.png) |
+| ![Initial interface — world view](assets/Screenshot%202026-06-02%20221047.png) | ![Area of interest over Beirut port](assets/Screenshot%202026-06-02%20221101.png) |
 | **1. Initial interface** — pick a demo preset or draw a bounding box. | **2. Area of interest** — Beirut port, before/after dates set. |
-| ![Detection running](imagenes/Screenshot%202026-06-02%20221151.png) | ![Detection results with change overlay](imagenes/Screenshot%202026-06-02%20221431.png) |
+| ![Detection running](assets/Screenshot%202026-06-02%20221151.png) | ![Detection results with change overlay](assets/Screenshot%202026-06-02%20221431.png) |
 | **3. Detection in progress** — Earth Engine retrieval and model inference. | **4. Results** — change polygons overlaid; 1.75 km² changed, 33 polygons. |
-| ![Analysis running](imagenes/Screenshot%202026-06-02%20221446.png) | ![AI analysis card](imagenes/Screenshot%202026-06-02%20221504.png) |
+| ![Analysis running](assets/Screenshot%202026-06-02%20221446.png) | ![AI analysis card](assets/Screenshot%202026-06-02%20221504.png) |
 | **5. AI analysis** — the agent geocodes and researches the area. | **6. Interpretation** — change correctly attributed to the Aug 2020 Beirut port explosion, HIGH confidence. |
 
 ---
@@ -115,17 +115,20 @@ palimpsest/
 │   │   └── logging.py
 │   ├── routes/
 │   │   ├── detect.py           # POST /api/v1/detect  (full pipeline orchestration)
-│   │   └── analyse.py          # POST /api/v1/detect/{id}/analyse  (Gemini agent)
+│   │   ├── analyse.py          # POST /api/v1/detect/{id}/analyse  (Gemini agent)
+│   │   └── triage.py           # POST /api/v1/triage  (automated claims triage)
 │   ├── schemas/
 │   │   ├── request.py          # DetectRequest (bbox, dates, cloud %)
-│   │   └── response.py         # DetectResponse (area, pct, polygons, GCS URIs)
+│   │   ├── response.py         # DetectResponse (area, pct, polygons, GCS URIs)
+│   │   └── triage.py           # TriageRequest, ImpactedAsset, TriageResponse
 │   ├── services/
 │   │   ├── detector.py         # ChangeFormer model + ChangeDetector inference wrapper
 │   │   ├── earth_engine.py     # Sentinel-2 retrieval and GCS export
 │   │   ├── postprocessor.py    # Morphological cleanup, vectorisation, statistics
 │   │   ├── preprocessor.py     # Normalisation, cloud masking, patch extraction
 │   │   ├── analyst.py          # ChangeAnalyst — Gemini agent (geocode + research)
-│   │   └── storage.py          # GCS download/upload, BigQuery insert/query
+│   │   ├── notifier.py         # Optional Slack webhook alerts for triage
+│   │   └── storage.py          # GCS download/upload, BigQuery insert/query & spatial join
 │   └── main.py                 # FastAPI lifespan, /demo static mount, /health
 │
 ├── model/
@@ -145,6 +148,8 @@ palimpsest/
 │   ├── cloudbuild.yaml         # 3-step Cloud Build: GCS pull → docker build → deploy
 │   ├── setup_gcp.sh            # Idempotent GCP infra setup (buckets, BQ, IAM)
 │   ├── bq_schema.json          # BigQuery change_detections table schema
+│   ├── bq_assets_schema.json   # BigQuery monitored_assets portfolio schema
+│   ├── seed_monitored_assets.sql # Synthetic insured portfolio seed (Kakhovka & Beirut)
 │   ├── gcs_lifecycle.json      # 90-day auto-delete on raw/ prefix
 │   └── smoke_test.sh           # Post-deploy health + detect sanity check
 │
@@ -804,19 +809,20 @@ The API key lives in Secret Manager and is mounted into Cloud Run via `--set-sec
 
 ## 11. GCP Infrastructure
 
-### 10.1 Resources
+### 11.1 Resources
 
 | Resource | Name | Purpose |
 |---|---|---|
 | Project | `project-8c7ca821-aa7a-45ea-88b` | GCP project |
 | Cloud Storage | `palimpsest-bucket` | Raw imagery, checkpoints, mask results |
-| BigQuery dataset | `palimpsest_results` | Change detection records |
+| BigQuery dataset | `palimpsest_results` | Change detection & asset portfolio records |
 | BigQuery table | `change_detections` | Per-detection rows with GEOGRAPHY |
+| BigQuery table | `monitored_assets` | Insured asset portfolio polygons (GEOGRAPHY) for claims triage |
 | Artifact Registry | `palimpsest-repo` | Docker images |
 | Cloud Run service | `palimpsest-api` | Production API |
 | Service account | `palimpsest-runner` | Minimum-privilege execution identity |
 
-### 10.2 BigQuery Schema
+### 11.2 BigQuery Schema
 
 ```json
 [
@@ -845,11 +851,11 @@ WHERE ST_Intersects(geometry, ST_GeogFromText('POLYGON((...))'))
   AND date_after >= '2020-01-01'
 ```
 
-### 10.3 GCS Lifecycle Policy
+### 11.3 GCS Lifecycle Policy
 
 Raw imagery is auto-deleted after 90 days via a lifecycle rule on the `raw/` prefix (`infra/gcs_lifecycle.json`). Mask GeoTIFFs in `results/` and checkpoints in `checkpoints/` have no lifecycle rule and are retained indefinitely.
 
-### 10.4 Cloud Run Configuration
+### 11.4 Cloud Run Configuration
 
 ```yaml
 memory:        4 GiB      # model weights (30 MB) + image buffers
@@ -958,7 +964,7 @@ The lower OSCD F1 reflects the inherent difficulty of the dataset: small change 
 | Typical demo (5×5 km) | 500×500 px | ~90s | ~10s | ~100s |
 | Large area (10×10 km) | 1000×1000 px | ~150s | ~45s | ~200s |
 
-All inference runs on CPU (no GPU on Cloud Run). EE export dominates total latency; model inference is O(n_patches) where each 256×256 patch takes ~0.3s with TTA.
+All inference runs on CPU (no GPU on Cloud Run). EE export dominates total latency; model inference is O(n_patches) using 512×512 sliding-window patches by default (trained on 256×256 crops; configurable via `PATCH_SIZE`).
 
 ### 14.3 Known Limitations
 
@@ -983,14 +989,16 @@ All configuration is injected via environment variables and managed by Pydantic 
 | `GCS_CHECKPOINTS_PREFIX` | `checkpoints/` | Prefix for model checkpoints |
 | `BQ_DATASET` | `palimpsest_results` | BigQuery dataset name |
 | `BQ_TABLE` | `change_detections` | BigQuery table name |
+| `BQ_ASSETS_TABLE` | `monitored_assets` | BigQuery insured portfolio table for claims triage |
 | `EE_PROJECT` | required | Earth Engine project ID |
 | `MODEL_CHECKPOINT_PATH` | `checkpoints/changeformer_oscd.pth` | Path to model weights (relative to /app) |
 | `CONFIDENCE_THRESHOLD` | `0.18` | Sigmoid threshold for change/no-change |
-| `PATCH_SIZE` | `512` | Sliding window patch size in pixels |
+| `PATCH_SIZE` | `512` | Inference sliding-window patch size in pixels (trained on 256×256 crops) |
 | `TTA_ENABLED` | `True` | 4-way flip test-time augmentation |
 | `MIN_CHANGE_AREA_PX` | `5` | Minimum connected component size (pixels) |
 | `GEMINI_API_KEY` | optional | Google AI Studio key for the analysis agent (Secret Manager) |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model used by the analysis agent |
+| `SLACK_WEBHOOK_URL` | optional | Incoming Slack webhook URL for claims triage alerts |
 | `LOG_LEVEL` | `INFO` | Python logging level |
 
 ---

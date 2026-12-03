@@ -25,9 +25,12 @@ from app.services.earth_engine import get_sentinel2_pair
 from app.services.postprocessor import clean_mask, compute_stats, mask_to_polygons
 from app.services.preprocessor import apply_cloud_mask, normalize_pair
 from app.services.storage import (
+    get_cached_demo,
     get_detection_by_id,
     load_geotiff_from_gcs,
+    save_cached_demo,
     save_detection,
+    slugify_area_name,
     upload_mask_to_gcs,
 )
 
@@ -73,6 +76,18 @@ async def detect(request: DetectRequest, req: Request) -> DetectResponse:
     detector: ChangeDetector = req.app.state.detector
     t0           = time.time()
     detection_id = uuid.uuid4().hex
+
+    # ------------------------------------------------------------------
+    # 0. Check demo cache (Instant retrieval for demo presets)
+    # ------------------------------------------------------------------
+    if request.area_name:
+        slug = slugify_area_name(request.area_name)
+        cached = get_cached_demo(slug)
+        if cached:
+            elapsed = round(time.time() - t0, 2)
+            logger.info("Serving demo cache HIT for '%s' (slug=%s) in %.2fs", request.area_name, slug, elapsed)
+            cached["processing_time_s"] = elapsed
+            return DetectResponse(**cached)
 
     logger.info(
         "Detection %s  bbox=%s  before=%s  after=%s",
@@ -191,7 +206,7 @@ async def detect(request: DetectRequest, req: Request) -> DetectResponse:
         stats["change_area_m2"], stats["polygon_count"],
     )
 
-    return DetectResponse(
+    response = DetectResponse(
         detection_id=detection_id,
         date_before_actual=pair.date_before_actual,
         date_after_actual=pair.date_after_actual,
@@ -202,6 +217,12 @@ async def detect(request: DetectRequest, req: Request) -> DetectResponse:
         model_version=ChangeDetector.MODEL_VERSION,
         processing_time_s=processing_time_s,
     )
+
+    if request.area_name:
+        slug = slugify_area_name(request.area_name)
+        save_cached_demo(slug, response.model_dump(mode="json"))
+
+    return response
 
 
 @router.get("/detect/{detection_id}", response_model=DetectResponse)

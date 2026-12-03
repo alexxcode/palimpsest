@@ -3,14 +3,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.routes import analyse, detect
+from app.routes import analyse, detect, triage
 
 configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
@@ -45,10 +45,17 @@ app = FastAPI(title="Palimpsest", version="0.1.0", lifespan=lifespan)
 app.add_middleware(NoCacheDemoMiddleware)
 app.include_router(detect.router,  prefix="/api/v1")
 app.include_router(analyse.router, prefix="/api/v1")
+app.include_router(triage.router,  prefix="/api/v1")
 
 # Serve the interactive map demo at /demo
 if _DEMO_DIR.exists():
     app.mount("/demo", StaticFiles(directory=str(_DEMO_DIR), html=True), name="demo")
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    """Redirect root requests directly to the interactive map demo."""
+    return RedirectResponse(url="/demo/", status_code=307)
 
 
 @app.get("/health")

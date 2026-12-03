@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # BigQuery
     bq_dataset: str = "palimpsest_results"
     bq_table: str = "change_detections"
+    bq_assets_table: str = "monitored_assets"
 
     # Artifact Registry
     ar_repository: str = "palimpsest-repo"
@@ -42,6 +43,9 @@ class Settings(BaseSettings):
     # Gemini — Google AI Studio key (aistudio.google.com/app/apikey)
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
+
+    # Notifications (optional Slack / Teams webhook)
+    slack_webhook_url: str | None = None
 
     # API
     api_port: int = 8080
