@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     bq_dataset: str = "palimpsest_results"
     bq_table: str = "change_detections"
     bq_assets_table: str = "monitored_assets"
+    bq_velocity_view: str = "capex_velocity_series"
 
     # Artifact Registry
     ar_repository: str = "palimpsest-repo"

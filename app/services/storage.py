@@ -238,6 +238,62 @@ def evaluate_asset_impact(detection_id: str) -> list[dict]:
     return results
 
 
+def get_velocity_series(
+    area_name: str,
+    include_geometry: bool = False,
+) -> list[dict]:
+    """
+    Query the BigQuery capex_velocity_series view for a given area_name,
+    ordered chronologically by date_after ASC.
+    """
+    import json
+
+    client = bigquery.Client(project=settings.gcp_project_id)
+    view_ref = f"`{settings.gcp_project_id}.{settings.bq_dataset}.{settings.bq_velocity_view}`"
+
+    geom_col = ",\n      ST_ASGEOJSON(geometry) AS geojson" if include_geometry else ""
+    query = f"""
+    SELECT
+      detection_id,
+      area_name,
+      date_before,
+      date_after,
+      period_change_ha,
+      cumulative_change_ha,
+      change_pct,
+      yoy_velocity_pct,
+      momentum_signal{geom_col}
+    FROM {view_ref}
+    WHERE area_name = @area_name
+    ORDER BY date_after ASC
+    """
+
+    job_config = bigquery.QueryJobConfig(
+        query_parameters=[
+            bigquery.ScalarQueryParameter("area_name", "STRING", area_name),
+        ]
+    )
+    rows = client.query(query, job_config=job_config).result()
+
+    results: list[dict] = []
+    for row in rows:
+        item: dict = {
+            "detection_id": row.detection_id,
+            "date_before": row.date_before.isoformat() if hasattr(row.date_before, "isoformat") else str(row.date_before),
+            "date_after": row.date_after.isoformat() if hasattr(row.date_after, "isoformat") else str(row.date_after),
+            "period_change_ha": float(row.period_change_ha or 0.0),
+            "cumulative_change_ha": float(row.cumulative_change_ha or 0.0),
+            "change_pct": float(row.change_pct or 0.0),
+            "yoy_velocity_pct": float(row.yoy_velocity_pct) if row.yoy_velocity_pct is not None else None,
+            "momentum_signal": str(row.momentum_signal),
+        }
+        if include_geometry:
+            raw_geojson = getattr(row, "geojson", None)
+            item["geojson"] = json.loads(raw_geojson) if raw_geojson else None
+        results.append(item)
+    return results
+
+
 # ---------------------------------------------------------------------------
 # GCS — Demo Results Cache
 # ---------------------------------------------------------------------------

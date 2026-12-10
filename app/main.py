@@ -10,7 +10,7 @@ from starlette.responses import Response
 
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.routes import analyse, detect, triage
+from app.routes import analyse, analytics, detect, triage
 
 configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
@@ -43,9 +43,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Palimpsest", version="0.1.0", lifespan=lifespan)
 app.add_middleware(NoCacheDemoMiddleware)
-app.include_router(detect.router,  prefix="/api/v1")
-app.include_router(analyse.router, prefix="/api/v1")
-app.include_router(triage.router,  prefix="/api/v1")
+app.include_router(detect.router,    prefix="/api/v1")
+app.include_router(analyse.router,   prefix="/api/v1")
+app.include_router(triage.router,    prefix="/api/v1")
+app.include_router(analytics.router, prefix="/api/v1")
 
 # Serve the interactive map demo at /demo
 if _DEMO_DIR.exists():
